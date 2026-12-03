@@ -5,123 +5,335 @@
  *      Author: Orsted-793
  */
 
+
 #include "drive.h"
-#include "bsp.h"
-#include <string.h>
+#include "main.h"
+#include "pwm.h"
+#include <math.h>
+#include <stdlib.h>
+#include <stdio.h>
 
-static TIM_HandleTypeDef htim_pwm;
-static TIM_HandleTypeDef htim_enc;
+extern TIM_HandleTypeDef DRIVE_PWM_HTIM;
+extern TIM_HandleTypeDef DRIVE_ENC_HTIM;
+extern UART_HandleTypeDef huart2;
 
-static int32_t  enc_count  = 0;
-static uint16_t last_raw   = 0;
-static int32_t  last_count = 0;
-static uint32_t last_time  = 0;
-static float    speed_rpm  = 0.0f;
+#define DRIVE_DIR_FORWARD_STATE GPIO_PIN_SET
+#define DRIVE_DIR_REVERSE_STATE GPIO_PIN_RESET
+
+#define DRIVE_PWM_CHANNEL TIM_CHANNEL_2
+
+#define DRIVE_RAMP_DOWN_STEP 8
+#define DRIVE_RAMP_INTERVAL_MS 10
+#define DRIVE_STOP_THRESHOLD_RPM 3.0f
+#define DRIVE_STOP_CONFIRM_COUNT 5
+#define DRIVE_DIR_SETTLE_MS 150
+
+static int32_t enc_count = 0;
+static uint16_t last_raw = 0;
+static int32_t last_count = 0;
+
+static uint32_t last_time = 0;
+static uint32_t ramp_time = 0;
+static uint32_t state_time = 0;
+
+static float speed_rpm = 0.0f;
+static float target_rpm = 0.0f;
+
+static float Input = 0.0f;
+static float Output = 0.0f;
+static int pwm_command = 0;
+
+static uint8_t current_forward = 1;
+static uint8_t stop_counter = 0;
+
+static struct {
+    float kp, ki, kd;
+    float i_term;
+    float last_input;
+    uint32_t last_ms;
+} pid;
+
+typedef enum {
+    DRIVE_RUN,
+    DRIVE_RAMP_DOWN,
+    DRIVE_WAIT_STOP,
+    DRIVE_DIR_SETTLE
+} drive_state_t;
+
+static drive_state_t drive_state = DRIVE_RUN;
+
+static float clampf(float v, float lo, float hi){
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+static float absf(float v){
+    return (v < 0.0f) ? -v : v;
+}
+
+static void drive_set_direction(uint8_t forward){
+    if (forward) {
+        HAL_GPIO_WritePin(
+            DRIVE_DIR_GPIO_Port,
+            DRIVE_DIR_Pin,
+            DRIVE_DIR_FORWARD_STATE
+        );
+    } else {
+        HAL_GPIO_WritePin(
+            DRIVE_DIR_GPIO_Port,
+            DRIVE_DIR_Pin,
+            DRIVE_DIR_REVERSE_STATE
+        );
+    }
+
+    current_forward = forward;
+}
+
+static void pid_init(void){
+    float dt = DRIVE_PID_SAMPLE_MS / 1000.0f;
+
+    pid.kp = DRIVE_PID_KP;
+    pid.ki = DRIVE_PID_KI * dt;
+    pid.kd = DRIVE_PID_KD / dt;
+
+    pid.i_term = 0.0f;
+    pid.last_input = 0.0f;
+    pid.last_ms = HAL_GetTick();
+}
+
+static void pid_reset(void){
+    pid.i_term = 0.0f;
+    pid.last_input = Input;
+    Output = 0.0f;
+}
+
+static void pid_compute(void){
+    uint32_t now = HAL_GetTick();
+
+    if (now - pid.last_ms < DRIVE_PID_SAMPLE_MS)
+        return;
+
+    pid.last_ms = now;
+
+    float error = Input - speed_rpm;
+
+    float dIn = Input - pid.last_input;
+
+    pid.i_term = clampf(pid.i_term + pid.ki * error, 0.0f, DRIVE_MAX_PWM);
+
+    Output = clampf(pid.kp * error + pid.i_term - pid.kd * dIn, DRIVE_MIN_PWM, DRIVE_MAX_PWM);
+    pid.last_input = Input;
+}
 
 
-static void sync_count(void)
-{
-    uint16_t raw = (uint16_t)__HAL_TIM_GET_COUNTER(&htim_enc);
-    int16_t  d   = (int16_t)(raw - last_raw);
+static void sync_count(void){
+    uint16_t raw =
+        (uint16_t)__HAL_TIM_GET_COUNTER(&DRIVE_ENC_HTIM);
+
+    int16_t d = (int16_t)(raw - last_raw);
+
     last_raw = raw;
 
-	#if DRIVE_ENC_REVERSE
-		enc_count -= d;
-	#else
-		enc_count += d;
-	#endif
+    if (DRIVE_ENC_REVERSE)
+        enc_count -= d;
+    else
+        enc_count += d;
 }
 
-void drive_init(void)
-{
-    /* ---- Enable BTS7960 ---- */
-    bsp_gpio_out(DRIVE_REN_PORT, DRIVE_REN_PIN, GPIO_PIN_SET);
-    bsp_gpio_out(DRIVE_LEN_PORT, DRIVE_LEN_PIN, GPIO_PIN_SET);
-
-    /* ---- PWM ---- */
-    DRIVE_PWM_TIM_CLK_EN();
-    bsp_pwm_timer_init(&htim_pwm, DRIVE_PWM_TIM, DRIVE_PWM_TIM_CLK_HZ, DRIVE_PWM_FREQ_HZ);
-    bsp_pwm_channel_init(&htim_pwm, DRIVE_RPWM_CH);
-    bsp_pwm_channel_init(&htim_pwm, DRIVE_LPWM_CH);
-    bsp_gpio_af(DRIVE_RPWM_PORT, DRIVE_RPWM_PIN, DRIVE_RPWM_AF, GPIO_NOPULL);
-    bsp_gpio_af(DRIVE_LPWM_PORT, DRIVE_LPWM_PIN, DRIVE_LPWM_AF, GPIO_NOPULL);
-    drive_set_speed(0);
-
-    /* ---- Encoder (mode quadrature hardware, x4) ---- */
-    TIM_Encoder_InitTypeDef e = {0};
-    DRIVE_ENC_TIM_CLK_EN();
-
-    memset(&htim_enc, 0, sizeof(htim_enc));
-    htim_enc.Instance           = DRIVE_ENC_TIM;
-    htim_enc.Init.Prescaler     = 0;
-    htim_enc.Init.CounterMode   = TIM_COUNTERMODE_UP;
-    htim_enc.Init.Period        = 0xFFFF;
-    htim_enc.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
-
-    e.EncoderMode  = TIM_ENCODERMODE_TI12;
-    e.IC1Polarity  = TIM_ICPOLARITY_RISING;
-    e.IC1Selection = TIM_ICSELECTION_DIRECTTI;
-    e.IC1Prescaler = TIM_ICPSC_DIV1;
-    e.IC1Filter    = DRIVE_ENC_FILTER;
-    e.IC2Polarity  = TIM_ICPOLARITY_RISING;
-    e.IC2Selection = TIM_ICSELECTION_DIRECTTI;
-    e.IC2Prescaler = TIM_ICPSC_DIV1;
-    e.IC2Filter    = DRIVE_ENC_FILTER;
-    HAL_TIM_Encoder_Init(&htim_enc, &e);
-
-    bsp_gpio_af(DRIVE_ENC_A_PORT, DRIVE_ENC_A_PIN, DRIVE_ENC_AF, GPIO_PULLUP);
-    bsp_gpio_af(DRIVE_ENC_B_PORT, DRIVE_ENC_B_PIN, DRIVE_ENC_AF, GPIO_PULLUP);
-
-    HAL_TIM_Encoder_Start(&htim_enc, TIM_CHANNEL_ALL);
-
-    last_raw   = (uint16_t)__HAL_TIM_GET_COUNTER(&htim_enc);
-    enc_count  = 0;
-    last_count = 0;
-    last_time  = HAL_GetTick();
-}
-
-void drive_set_speed(int speed)
-{
-    if (speed >  255) speed =  255;
-    if (speed < -255) speed = -255;
-
-    if (speed > 0) {
-        bsp_pwm_set(&htim_pwm, DRIVE_LPWM_CH, 0);
-        bsp_pwm_set(&htim_pwm, DRIVE_RPWM_CH, speed);
-    } else if (speed < 0) {
-        bsp_pwm_set(&htim_pwm, DRIVE_RPWM_CH, 0);
-        bsp_pwm_set(&htim_pwm, DRIVE_LPWM_CH, -speed);
-    } else {
-        bsp_pwm_set(&htim_pwm, DRIVE_RPWM_CH, 0);
-        bsp_pwm_set(&htim_pwm, DRIVE_LPWM_CH, 0);
-    }
-}
-
-int32_t drive_get_count(void)
-{
+int32_t drive_get_count(void){
     sync_count();
     return enc_count;
 }
 
-void drive_measure_speed(void)
-{
+void drive_init(void){
+    HAL_GPIO_WritePin(
+        DRIVE_START_GPIO_Port,
+        DRIVE_START_Pin,
+        GPIO_PIN_RESET
+    );
+
+    drive_set_direction(1);
+
+    HAL_TIM_PWM_Start(
+        &DRIVE_PWM_HTIM,
+        DRIVE_PWM_CHANNEL
+    );
+
+    pwm_write(&DRIVE_PWM_HTIM, DRIVE_PWM_CHANNEL, 0);
+
+    HAL_TIM_Encoder_Start(
+        &DRIVE_ENC_HTIM,
+        TIM_CHANNEL_ALL
+    );
+
+    last_raw = (uint16_t)
+        __HAL_TIM_GET_COUNTER(&DRIVE_ENC_HTIM);
+
+    enc_count = 0;
+    last_count = 0;
+
+    speed_rpm = 0.0f;
+    target_rpm = 0.0f;
+
+    last_time = HAL_GetTick();
+    ramp_time = HAL_GetTick();
+    state_time = HAL_GetTick();
+
+    drive_state = DRIVE_RUN;
+
+    pid_init();
+}
+
+
+
+void drive_measure_speed(void){
     uint32_t now = HAL_GetTick();
 
-    if (now - last_time >= SPEED_INTERVAL_MS) {
+    if (now - last_time >= SPEED_INTERVAL_MS)
+    {
         int32_t current = drive_get_count();
-        int32_t delta   = current - last_count;
-        float   dt      = (now - last_time) / 1000.0f;
 
-        float counts_per_wheel_rev = (float)PPR * ENCODER_MULTIPLIER * GEAR_RATIO;
+        int32_t delta = current - last_count;
 
-        speed_rpm = ((float)delta * 60.0f) / (counts_per_wheel_rev * dt);
+        float dt = (now - last_time) / 1000.0f;
+
+        float counts_per_wheel_rev =
+            (float)PPR *
+            ENCODER_MULTIPLIER *
+            GEAR_RATIO;
+
+        speed_rpm =
+            ((float)delta * 60.0f) /
+            (counts_per_wheel_rev * dt);
 
         last_count = current;
-        last_time  = now;
+        last_time = now;
     }
 }
 
-float drive_get_speed_rpm(void)
-{
+float drive_get_speed_rpm(void){
     return speed_rpm;
+}
+
+void drive_set_target_rpm(float rpm){
+    target_rpm = clampf(
+        rpm,
+        -DRIVE_MAX_RPM,
+        DRIVE_MAX_RPM
+    );
+}
+
+void serial_tuning(void){
+	char tx_buffer[128];
+	int len = snprintf(tx_buffer, sizeof(tx_buffer), "%.2f,%.2f\n", Input, speed_rpm);
+	HAL_UART_Transmit(&huart2, (uint8_t*)tx_buffer, len, 100);
+}
+
+void drive_update(void){
+    uint32_t now = HAL_GetTick();
+
+    drive_measure_speed();
+
+    uint8_t requested_forward = (target_rpm >= 0.0f) ? 1 : 0;
+
+    Input = absf(target_rpm);
+    speed_rpm = absf(speed_rpm);
+
+    serial_tuning();
+    switch (drive_state){
+        /* ---------- NORMAL RUN ---------- */
+
+        case DRIVE_RUN:
+
+            if (target_rpm == 0.0f || requested_forward != current_forward){
+                drive_state = DRIVE_RAMP_DOWN;
+
+                ramp_time = now;
+
+                pid_reset();
+
+                break;
+            }
+
+            pid_compute();
+
+            pwm_write(&DRIVE_PWM_HTIM, DRIVE_PWM_CHANNEL, (int)Output);
+
+            break;
+
+        /* ---------- RAMP DOWN ---------- */
+
+        case DRIVE_RAMP_DOWN:
+
+            if (now - ramp_time >= DRIVE_RAMP_INTERVAL_MS){
+                ramp_time = now;
+
+                int next_pwm =
+                    pwm_command - DRIVE_RAMP_DOWN_STEP;
+
+                if (next_pwm < 0)
+                    next_pwm = 0;
+
+                pwm_write(&DRIVE_PWM_HTIM, DRIVE_PWM_CHANNEL, next_pwm);
+            }
+
+            if (pwm_command == 0){
+                drive_state = DRIVE_WAIT_STOP;
+                stop_counter = 0;
+            }
+
+            break;
+
+        /* ---------- WAIT UNTIL MOTOR STOPS ---------- */
+
+        case DRIVE_WAIT_STOP:
+
+            pwm_write(&DRIVE_PWM_HTIM, DRIVE_PWM_CHANNEL, 0);
+
+            if (absf(speed_rpm) <= DRIVE_STOP_THRESHOLD_RPM){
+                if (stop_counter < DRIVE_STOP_CONFIRM_COUNT)
+                    stop_counter++;
+            }
+            else{
+                stop_counter = 0;
+            }
+
+            if (stop_counter >= DRIVE_STOP_CONFIRM_COUNT){
+                if (target_rpm != 0.0f){
+                    requested_forward = (target_rpm > 0.0f) ? 1 : 0;
+
+                    if (requested_forward != current_forward){
+                        drive_set_direction(requested_forward);
+
+                        state_time = now;
+
+                        drive_state = DRIVE_DIR_SETTLE;
+                    }
+                    else{
+                        pid_reset();
+                        drive_state = DRIVE_RUN;
+                    }
+                }
+                else{
+                    pid_reset();
+                    drive_state = DRIVE_RUN;
+                }
+            }
+
+            break;
+
+        /* ---------- DIRECTION SETTLE ---------- */
+
+        case DRIVE_DIR_SETTLE:
+
+        	pwm_write(&DRIVE_PWM_HTIM, DRIVE_PWM_CHANNEL, 0);
+
+            if (now - state_time >= DRIVE_DIR_SETTLE_MS){
+                pid_reset();
+                drive_state = DRIVE_RUN;
+            }
+
+            break;
+    }
 }

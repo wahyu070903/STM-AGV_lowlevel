@@ -1,4 +1,3 @@
-"./Core/Src/bsp.o"
 "./Core/Src/canbus.o"
 "./Core/Src/drive.o"
 "./Core/Src/lcd.o"
@@ -31,3 +30,4 @@
 "./Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_spi.o"
 "./Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_tim.o"
 "./Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_tim_ex.o"
+"./Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_uart.o"

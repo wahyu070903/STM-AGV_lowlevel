@@ -49,6 +49,8 @@ extern "C" {
 
 /* USER CODE END EM */
 
+void HAL_TIM_MspPostInit(TIM_HandleTypeDef *htim);
+
 /* Exported functions prototypes ---------------------------------------------*/
 void Error_Handler(void);
 
@@ -77,10 +79,9 @@ void Error_Handler(void);
 #define IO_IN5_GPIO_Port GPIOC
 #define PDM_OUT_Pin GPIO_PIN_3
 #define PDM_OUT_GPIO_Port GPIOC
-#define B1_Pin GPIO_PIN_0
-#define B1_GPIO_Port GPIOA
-#define S0_MULTIPLEXER_Pin GPIO_PIN_3
-#define S0_MULTIPLEXER_GPIO_Port GPIOA
+#define BLUE_BUTTON_Pin GPIO_PIN_0
+#define BLUE_BUTTON_GPIO_Port GPIOA
+#define BLUE_BUTTON_EXTI_IRQn EXTI0_IRQn
 #define I2S3_WS_Pin GPIO_PIN_4
 #define I2S3_WS_GPIO_Port GPIOA
 #define SPI1_SCK_Pin GPIO_PIN_5
@@ -89,6 +90,8 @@ void Error_Handler(void);
 #define SPI1_MISO_GPIO_Port GPIOA
 #define SPI1_MOSI_Pin GPIO_PIN_7
 #define SPI1_MOSI_GPIO_Port GPIOA
+#define S0_MULTIPLEXER_Pin GPIO_PIN_4
+#define S0_MULTIPLEXER_GPIO_Port GPIOC
 #define IO_IN6_Pin GPIO_PIN_5
 #define IO_IN6_GPIO_Port GPIOC
 #define IO_IN1_Pin GPIO_PIN_0
@@ -115,8 +118,8 @@ void Error_Handler(void);
 #define IO_OUT9_GPIO_Port GPIOE
 #define IO_OUT10_Pin GPIO_PIN_15
 #define IO_OUT10_GPIO_Port GPIOE
-#define DRIVE_LEN_Pin GPIO_PIN_11
-#define DRIVE_LEN_GPIO_Port GPIOB
+#define DRIVE_DIR_Pin GPIO_PIN_11
+#define DRIVE_DIR_GPIO_Port GPIOB
 #define IO_OUT5_Pin GPIO_PIN_12
 #define IO_OUT5_GPIO_Port GPIOB
 #define IO_OUT6_Pin GPIO_PIN_13
@@ -159,28 +162,24 @@ void Error_Handler(void);
 #define IO_IN10_GPIO_Port GPIOC
 #define I2S3_SD_Pin GPIO_PIN_12
 #define I2S3_SD_GPIO_Port GPIOC
-#define STEER_DO1_Pin GPIO_PIN_2
-#define STEER_DO1_GPIO_Port GPIOD
-#define STEER_DO2_Pin GPIO_PIN_3
-#define STEER_DO2_GPIO_Port GPIOD
+#define STEER_START_Pin GPIO_PIN_2
+#define STEER_START_GPIO_Port GPIOD
+#define STEER_RUN_Pin GPIO_PIN_3
+#define STEER_RUN_GPIO_Port GPIOD
 #define Audio_RST_Pin GPIO_PIN_4
 #define Audio_RST_GPIO_Port GPIOD
 #define OTG_FS_OverCurrent_Pin GPIO_PIN_5
 #define OTG_FS_OverCurrent_GPIO_Port GPIOD
-#define STEER_DO4_Pin GPIO_PIN_6
-#define STEER_DO4_GPIO_Port GPIOD
-#define STEER_DO5_Pin GPIO_PIN_7
-#define STEER_DO5_GPIO_Port GPIOD
-#define ENCODER_A_Pin GPIO_PIN_4
-#define ENCODER_A_GPIO_Port GPIOB
-#define ENCODER_B_Pin GPIO_PIN_5
-#define ENCODER_B_GPIO_Port GPIOB
+#define STEER_ALMRST_Pin GPIO_PIN_6
+#define STEER_ALMRST_GPIO_Port GPIOD
+#define STEER_ALM_Pin GPIO_PIN_7
+#define STEER_ALM_GPIO_Port GPIOD
 #define Audio_SCL_Pin GPIO_PIN_6
 #define Audio_SCL_GPIO_Port GPIOB
-#define DRIVE_REN_Pin GPIO_PIN_7
-#define DRIVE_REN_GPIO_Port GPIOB
-#define STEER_DO3_Pin GPIO_PIN_8
-#define STEER_DO3_GPIO_Port GPIOB
+#define DRIVE_START_Pin GPIO_PIN_7
+#define DRIVE_START_GPIO_Port GPIOB
+#define STEER_DIR_Pin GPIO_PIN_8
+#define STEER_DIR_GPIO_Port GPIOB
 #define Audio_SDA_Pin GPIO_PIN_9
 #define Audio_SDA_GPIO_Port GPIOB
 #define MEMS_INT2_Pin GPIO_PIN_1

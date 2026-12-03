@@ -29,8 +29,8 @@ typedef struct {
 
 extern uint32_t can_tx_errors;
 
-bool can_init(void);
-void can_send(uint32_t can_id, uint8_t length, const uint8_t *data);
+bool can_start(void);   /* filter + HAL_CAN_Start (init periferal sudah oleh CubeMX) */
+void can_send(uint32_t, uint8_t, const uint8_t*);
 bool can_receive(CanRcv_t *result);
 
 
