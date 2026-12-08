@@ -8,6 +8,8 @@
 #include "steering.h"
 #include "main.h"
 #include "pwm.h"
+#include <stdio.h>
+#include <stdlib.h>
 #include <math.h>
 
 #ifndef DEG_TO_RAD
@@ -15,6 +17,8 @@
 #endif
 
 extern TIM_HandleTypeDef STEER_PWM_HTIM;
+extern UART_HandleTypeDef huart2;
+
 
 /* ------------------- PID (setara PID_v1, mode DIRECT) ------------------- */
 static float Setpoint = 0.0f;
@@ -107,6 +111,12 @@ static float encoder_to_rad(void){
 }
 
 /* ------------------------------- Public API ------------------------------- */
+void steer_reset_alarm(){
+	HAL_GPIO_WritePin(STEER_ALMRST_GPIO_Port, STEER_ALMRST_Pin, GPIO_PIN_SET);
+	HAL_Delay(100);
+	HAL_GPIO_WritePin(STEER_ALMRST_GPIO_Port, STEER_ALMRST_Pin, GPIO_PIN_RESET);
+}
+
 void steering_init(void){
     HAL_GPIO_WritePin(STEER_START_GPIO_Port, STEER_START_Pin, GPIO_PIN_SET);
     HAL_GPIO_WritePin(STEER_RUN_GPIO_Port, STEER_RUN_Pin, GPIO_PIN_SET);
@@ -115,7 +125,7 @@ void steering_init(void){
 
     HAL_TIM_PWM_Start(&STEER_PWM_HTIM, STEER_VRM_CH);
     pwm_write(&STEER_PWM_HTIM, STEER_VRM_CH, 0);
-
+    steer_reset_alarm();
     pid_init();
 }
 
@@ -125,11 +135,21 @@ float steering_read_angle(void)
 }
 
 void steering_change_dir(int dir){
-    HAL_GPIO_WritePin(STEER_DIR_GPIO_Port, STEER_DIR_Pin, dir ? GPIO_PIN_SET : GPIO_PIN_RESET);
+	if(STEER_DIR_INVERT){
+		HAL_GPIO_WritePin(STEER_DIR_GPIO_Port, STEER_DIR_Pin, dir ? GPIO_PIN_RESET : GPIO_PIN_SET);
+	}else{
+		HAL_GPIO_WritePin(STEER_DIR_GPIO_Port, STEER_DIR_Pin, dir ? GPIO_PIN_SET : GPIO_PIN_RESET);
+	}
 }
 
 void steering_set_degree(float rad){
     Setpoint = clampf(rad, -MAX_ANGULAR, MAX_ANGULAR);
+}
+
+void steer_serial_debug(void){
+	char tx_buffer[128];
+	int len = snprintf(tx_buffer, sizeof(tx_buffer), "%.2f,%.2f\n", Setpoint, Input);
+	HAL_UART_Transmit(&huart2, (uint8_t*)tx_buffer, len, 100);
 }
 
 void steering_update(void){
@@ -155,3 +175,16 @@ void steering_update(void){
 
     pwm_write(&STEER_PWM_HTIM, STEER_VRM_CH, pwm);
 }
+
+uint8_t watch_steer_status(){
+	GPIO_PinState status = HAL_GPIO_ReadPin(STEER_ALM_GPIO_Port, STEER_ALM_Pin);
+	if(status == GPIO_PIN_RESET){
+		// No error occur
+		return 1;
+	}else{
+		// Error Appear
+		return 0;
+	}
+}
+
+

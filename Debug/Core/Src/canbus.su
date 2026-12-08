@@ -1,3 +1,5 @@
 ../Core/Src/canbus.c:18:6:can_start	48	static
-../Core/Src/canbus.c:38:6:can_send	64	static
-../Core/Src/canbus.c:60:6:can_receive	48	static
+../Core/Src/canbus.c:37:6:can_send	64	static
+../Core/Src/canbus.c:67:6:can_receive	56	static
+../Core/Src/canbus.c:87:6:can_force_recover	8	static
+../Core/Src/canbus.c:93:6:can_check_and_recover	16	static

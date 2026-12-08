@@ -1,3 +1,5 @@
 ../Core/Src/canbus.c:18:6:can_start	2
-../Core/Src/canbus.c:38:6:can_send	4
-../Core/Src/canbus.c:60:6:can_receive	5
+../Core/Src/canbus.c:37:6:can_send	6
+../Core/Src/canbus.c:67:6:can_receive	7
+../Core/Src/canbus.c:87:6:can_force_recover	1
+../Core/Src/canbus.c:93:6:can_check_and_recover	3

@@ -47,19 +47,19 @@
 #define DEG_TO_RAD 0.017453292519943295f
 #endif
 
-#define CMD_CAN_ID          0x001
-#define CAN_ID_STEERING_FB  0x011
-#define CAN_ID_WHEELSPEED   0x012
-#define CMD_TIMEOUT_MS      500
-#define MAX_RX_PER_LOOP     8
-#define DIAG_INTERVAL_MS    200
+#define CMD_CAN_ID 0x001
+#define CAN_ID_STEERING_FB 0x011
+#define CAN_ID_WHEELSPEED 0x012
+#define CMD_TIMEOUT_MS 500
+#define MAX_RX_PER_LOOP 8
+#define DIAG_INTERVAL_MS 20
 #define CONTROL_INTERVAL_MS 20
-#define SEND_INTERVAL_MS    20
+#define SEND_INTERVAL_MS 20
 
-#define MAX_LINEAR_RPM      300.0f
-#define MAX_YAW_RAD       	1.2f
-#define MAX_STEER_RAD       (30.0f * DEG_TO_RAD)
-#define WHEELBASE_M         0.50f
+#define MAX_LINEAR_RPM 300.0f
+#define MAX_YAW_RAD 1.2f
+#define MAX_STEER_RAD (30.0f * DEG_TO_RAD)
+#define WHEELBASE_M 0.50f
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -69,8 +69,6 @@
 
 /* Private variables ---------------------------------------------------------*/
 CAN_HandleTypeDef hcan1;
-
-I2C_HandleTypeDef hi2c1;
 
 I2S_HandleTypeDef hi2s3;
 
@@ -95,18 +93,17 @@ static uint32_t last_send_time = 0;
 static float cmd_linear = 0.0f;
 static float cmd_angular = 0.0f;
 
-static uint32_t loop_count = 0;
 static uint32_t rx_cmd_count = 0;
 static uint32_t invalid_cmd_count = 0;
-static uint32_t max_loop_cycles = 0;
 
-volatile uint8_t lcd_scroll = 0;
+uint8_t can_error_number = 0;
+bool log_steering_data = false;
+bool log_drive_data = false;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
-static void MX_I2C1_Init(void);
 static void MX_I2S3_Init(void);
 static void MX_SPI1_Init(void);
 static void MX_CAN1_Init(void);
@@ -130,15 +127,75 @@ static float clampFloat(float v, float lo, float hi){
     return v;
 }
 
-void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin){
-    if (GPIO_Pin == BLUE_BUTTON_Pin){
-        lcd_scroll++;
-        if (lcd_scroll >= 2){
-            lcd_scroll = 0;
-        }
+static void can_error_callback(void)
+{
+    char *msg = "CAN: NORMAL";
+    uint32_t status_error = HAL_CAN_GetError(&hcan1);
 
-        HAL_GPIO_TogglePin(GPIOD, LD4_Pin);
+    if (status_error == HAL_CAN_ERROR_NONE){
+        can_error_number = 0;
+        return;
     }
+    else if (status_error & HAL_CAN_ERROR_BOF){
+        can_error_number = 3;
+        msg = "Bus Off";
+    }
+    else if (status_error & HAL_CAN_ERROR_EPV){
+        can_error_number = 2;
+        msg = "Error Passive";
+    }
+    else if (status_error & HAL_CAN_ERROR_EWG){
+        can_error_number = 1;
+        msg = "Error Warning";
+    }
+    else if (status_error & HAL_CAN_ERROR_STF){
+        can_error_number = 4;
+        msg = "Stuff Error";
+    }
+    else if (status_error & HAL_CAN_ERROR_FOR){
+        can_error_number = 5;
+        msg = "Form Error";
+    }
+    else if (status_error & HAL_CAN_ERROR_ACK){
+        can_error_number = 6;
+        msg = "ACK Error";
+    }
+    else if (status_error & HAL_CAN_ERROR_BR){
+        can_error_number = 7;
+        msg = "Bit Recessive Error";
+    }
+    else if (status_error & HAL_CAN_ERROR_BD){
+        can_error_number = 8;
+        msg = "Bit Dominant Error";
+    }
+    else if (status_error & HAL_CAN_ERROR_CRC){
+        can_error_number = 9;
+        msg = "CRC Error";
+    }
+    else{
+        can_error_number = 10;
+        msg = "Unknown Error";
+    }
+
+    clearLCD();
+    setCursor(0,0);
+    writeLCD("CAN ERROR");
+    setCursor(0,1);
+    writeLCD(msg);
+
+    while(true){
+    	// Halt till reset
+    }
+}
+
+static void steer_error_callback(void){
+	clearLCD();
+	setCursor(0,0);
+	writeLCD("STEER ERROR");
+
+	while(true){
+		// Halt till reset
+	}
 }
 /* USER CODE END 0 */
 
@@ -170,7 +227,6 @@ int main(void)
 
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
-  MX_I2C1_Init();
   MX_I2S3_Init();
   MX_SPI1_Init();
   MX_CAN1_Init();
@@ -180,49 +236,23 @@ int main(void)
   MX_USART2_UART_Init();
   /* USER CODE BEGIN 2 */
   initLCD();
-  char *stl = "AGV EEPIS";
-  writeLCD(stl);
-  char *ttl = "Started";
-  setCursor(0,1);
-  writeLCD(ttl);
-  HAL_Delay(250);
-
   drive_init();
-  char *msg = "Drive Init";
-  clearLCD();
-  setCursor(0,0);
-  writeLCD(msg);
-  HAL_Delay(250);
-
   steering_init();
-  clearLCD();
-  setCursor(0,0);
-  char *msg2 = "Steer Init";
-  writeLCD(msg2);
-  HAL_Delay(250);
-
   bool can_status = can_start();
   if(!can_status){
-	  char *msg = "CAN ERROR";
-	  clearLCD();
-	  setCursor(0,0);
-	  writeLCD(msg);
-  }else{
-	  char *msg = "CAN OK";
-	  clearLCD();
-	  setCursor(0,0);
-	  writeLCD(msg);
+	  can_error_callback();
   }
 
   drive_set_target_rpm(0);
   steering_set_degree(0.0f);
 
-  uint32_t now = HAL_GetTick();
-  last_cmd_time     = now;
-  last_control_time = now;
-  last_diag_time    = now;
-  last_send_time    = now;
+  last_cmd_time = HAL_GetTick();
+  last_control_time = HAL_GetTick();
+  last_diag_time = HAL_GetTick();
+  last_send_time = HAL_GetTick();
 
+  setCursor(0,0);
+  writeLCD("NORMAL");
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -230,16 +260,22 @@ int main(void)
 
   while (1)
   {
-	  const uint32_t loop_start = DWT->CYCCNT;
-	  const uint32_t now        = HAL_GetTick();
+	  const uint32_t now = HAL_GetTick();
+	  can_error_callback();
+	  can_check_and_recover();
+	  if(!watch_steer_status()){
+		  steer_error_callback();
+	  }
 
 	  steering_update();
 	  drive_update();
 
-	  steer_angle_rad = steering_read_angle();
-	  steer_angle_deg = steer_angle_rad * RAD_TO_DEG;
+	  const float current_steer_rad = steering_read_angle();
+	  const float current_wheel_rpm = drive_get_speed_rpm();
 
-	  wheel_speed = drive_get_speed_rpm();
+	  steer_angle_rad = current_steer_rad;
+	  steer_angle_deg = current_steer_rad * RAD_TO_DEG;
+	  wheel_speed = current_wheel_rpm;
 
 	  // CAN Bus Receive
 	  CanRcv_t msg;
@@ -263,79 +299,50 @@ int main(void)
 			  continue;
 		  }
 
-		  cmd_linear  = clampFloat(linear,  -MAX_LINEAR_RPM, MAX_LINEAR_RPM);
+		  cmd_linear = clampFloat(linear,  -MAX_LINEAR_RPM, MAX_LINEAR_RPM);
 		  cmd_angular = clampFloat(angular, -MAX_YAW_RAD,  MAX_YAW_RAD);
 
 		  last_cmd_time = now;
 		  rx_cmd_count++;
 	  }
 
-//	   Timeout
-//	  if (now - last_cmd_time >= CMD_TIMEOUT_MS) {
-//		 cmd_linear  = 0.0f;
-//		 cmd_angular = 0.0f;
-//	  }
+	  // Timeout pengaman jika perintah CAN terhenti
+	  if ((now - last_cmd_time) >= CMD_TIMEOUT_MS) {
+		  cmd_linear = 0.0f;
+		  cmd_angular = 0.0f;
+	  }
 
 	  // Control update
-	  if (now - last_control_time >= CONTROL_INTERVAL_MS) {
+	  if ((now - last_control_time) >= CONTROL_INTERVAL_MS) {
 		  last_control_time = now;
 		  drive_set_target_rpm(cmd_linear);
 		  steering_set_degree(cmd_angular);
 	  }
 
-	  loop_count++;
-	  uint32_t loop_cycles = DWT->CYCCNT - loop_start;
-	  if (loop_cycles > max_loop_cycles) max_loop_cycles = loop_cycles;
-
 	  // CAN Bus Transmit
-	  if (now - last_send_time >= SEND_INTERVAL_MS){
-	      last_send_time = now;
+	  if ((now - last_send_time) >= SEND_INTERVAL_MS) {
+		  last_send_time = now;
 
-	      CanMsg_Flt dat_steering = {0};
-	      CanMsg_Flt dat_wheelspeed = {0};
+		  CanMsg_Flt dat_steering = {0};
+		  CanMsg_Flt dat_wheelspeed = {0};
 
-	      dat_steering.value = steering_read_angle();
-	      dat_wheelspeed.value = drive_get_speed_rpm();
+		  dat_steering.value   = current_steer_rad;
+		  dat_wheelspeed.value = current_wheel_rpm;
 
-	      can_send(CAN_ID_STEERING_FB, 4, dat_steering.bytes);
-	      can_send(CAN_ID_WHEELSPEED,  4, dat_wheelspeed.bytes);
+		  can_send(CAN_ID_STEERING_FB, 4, dat_steering.bytes);
+		  can_send(CAN_ID_WHEELSPEED,  4, dat_wheelspeed.bytes);
 	  }
 
 	  if (now - last_diag_time >= DIAG_INTERVAL_MS) {
 		  last_diag_time = now;
-		  char msg[32];
-		  HAL_GPIO_TogglePin(GPIOD, LD4_Pin);
-		  switch(lcd_scroll){
-		  	  case 0:
-		  		  clearLCD();
-		  		  snprintf(msg, sizeof(msg), "@%lu", (unsigned long)loop_cycles);
-		  		  setCursor(0, 0);
-		  		  writeLCD(msg);
-
-		  		  snprintf(msg, sizeof(msg), ">%lu", (unsigned long)rx_cmd_count);
-				  setCursor(5, 0);
-				  writeLCD(msg);
-
-				  snprintf(msg, sizeof(msg), "i%lu", (unsigned long)invalid_cmd_count);
-				  setCursor(0, 1);
-				  writeLCD(msg);
-
-				  snprintf(msg, sizeof(msg), "e%lu", (unsigned long)can_tx_errors);
-				  setCursor(5, 1);
-				  writeLCD(msg);
-
-		  		  break;
-		  	  case 1:
-		  		  clearLCD();
-				  snprintf(msg, sizeof(msg), "S:%.2f", steer_angle_deg);
-				  setCursor(0, 0);
-				  writeLCD(msg);
-
-				  snprintf(msg, sizeof(msg), "D:%2f", wheel_speed);
-				  setCursor(0, 1);
-				  writeLCD(msg);
-		  		  break;
+		  if(log_steering_data){
+			  steer_serial_debug();
 		  }
+
+		  if(log_drive_data){
+			  drive_serial_debug();
+		  }
+
 	  }
 
     /* USER CODE END WHILE */
@@ -406,13 +413,13 @@ static void MX_CAN1_Init(void)
 
   /* USER CODE END CAN1_Init 1 */
   hcan1.Instance = CAN1;
-  hcan1.Init.Prescaler = 6;
+  hcan1.Init.Prescaler = 12;
   hcan1.Init.Mode = CAN_MODE_NORMAL;
-  hcan1.Init.SyncJumpWidth = CAN_SJW_2TQ;
+  hcan1.Init.SyncJumpWidth = CAN_SJW_1TQ;
   hcan1.Init.TimeSeg1 = CAN_BS1_11TQ;
   hcan1.Init.TimeSeg2 = CAN_BS2_2TQ;
   hcan1.Init.TimeTriggeredMode = DISABLE;
-  hcan1.Init.AutoBusOff = DISABLE;
+  hcan1.Init.AutoBusOff = ENABLE;
   hcan1.Init.AutoWakeUp = DISABLE;
   hcan1.Init.AutoRetransmission = ENABLE;
   hcan1.Init.ReceiveFifoLocked = DISABLE;
@@ -424,40 +431,6 @@ static void MX_CAN1_Init(void)
   /* USER CODE BEGIN CAN1_Init 2 */
 
   /* USER CODE END CAN1_Init 2 */
-
-}
-
-/**
-  * @brief I2C1 Initialization Function
-  * @param None
-  * @retval None
-  */
-static void MX_I2C1_Init(void)
-{
-
-  /* USER CODE BEGIN I2C1_Init 0 */
-
-  /* USER CODE END I2C1_Init 0 */
-
-  /* USER CODE BEGIN I2C1_Init 1 */
-
-  /* USER CODE END I2C1_Init 1 */
-  hi2c1.Instance = I2C1;
-  hi2c1.Init.ClockSpeed = 100000;
-  hi2c1.Init.DutyCycle = I2C_DUTYCYCLE_2;
-  hi2c1.Init.OwnAddress1 = 0;
-  hi2c1.Init.AddressingMode = I2C_ADDRESSINGMODE_7BIT;
-  hi2c1.Init.DualAddressMode = I2C_DUALADDRESS_DISABLE;
-  hi2c1.Init.OwnAddress2 = 0;
-  hi2c1.Init.GeneralCallMode = I2C_GENERALCALL_DISABLE;
-  hi2c1.Init.NoStretchMode = I2C_NOSTRETCH_DISABLE;
-  if (HAL_I2C_Init(&hi2c1) != HAL_OK)
-  {
-    Error_Handler();
-  }
-  /* USER CODE BEGIN I2C1_Init 2 */
-
-  /* USER CODE END I2C1_Init 2 */
 
 }
 
@@ -742,8 +715,8 @@ static void MX_GPIO_Init(void)
 
   /* GPIO Ports Clock Enable */
   __HAL_RCC_GPIOE_CLK_ENABLE();
-  __HAL_RCC_GPIOC_CLK_ENABLE();
   __HAL_RCC_GPIOH_CLK_ENABLE();
+  __HAL_RCC_GPIOC_CLK_ENABLE();
   __HAL_RCC_GPIOA_CLK_ENABLE();
   __HAL_RCC_GPIOB_CLK_ENABLE();
   __HAL_RCC_GPIOD_CLK_ENABLE();
@@ -752,9 +725,6 @@ static void MX_GPIO_Init(void)
   HAL_GPIO_WritePin(GPIOE, CS_I2C_SPI_Pin|S3_MULTIPLEXER_Pin|S2_MULTIPLEXER_Pin|S1_MULTIPLEXER_Pin
                           |LCD_RS_Pin|LCD_ENABLE_Pin|LCD_D4_Pin|LCD_D5_Pin
                           |LCD_D6_Pin|LCD_D7_Pin|IO_OUT9_Pin|IO_OUT10_Pin, GPIO_PIN_RESET);
-
-  /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(OTG_FS_PowerSwitchOn_GPIO_Port, OTG_FS_PowerSwitchOn_Pin, GPIO_PIN_SET);
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(S0_MULTIPLEXER_GPIO_Port, S0_MULTIPLEXER_Pin, GPIO_PIN_RESET);
@@ -772,7 +742,7 @@ static void MX_GPIO_Init(void)
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOD, IO_OUT3_Pin|IO_OUT4_Pin|LD4_Pin|LD3_Pin
                           |LD5_Pin|LD6_Pin|STEER_START_Pin|STEER_RUN_Pin
-                          |Audio_RST_Pin|STEER_ALMRST_Pin, GPIO_PIN_RESET);
+                          |STEER_ALMRST_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin : SIG_MULTIPLEXER_Pin */
   GPIO_InitStruct.Pin = SIG_MULTIPLEXER_Pin;
@@ -791,13 +761,6 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOE, &GPIO_InitStruct);
 
-  /*Configure GPIO pins : OTG_FS_PowerSwitchOn_Pin S0_MULTIPLEXER_Pin */
-  GPIO_InitStruct.Pin = OTG_FS_PowerSwitchOn_Pin|S0_MULTIPLEXER_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-  HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
-
   /*Configure GPIO pins : IO_IN4_Pin IO_IN5_Pin IO_IN6_Pin IO_IN7_Pin
                            IO_IN8_Pin IO_IN9_Pin IO_IN10_Pin */
   GPIO_InitStruct.Pin = IO_IN4_Pin|IO_IN5_Pin|IO_IN6_Pin|IO_IN7_Pin
@@ -806,19 +769,12 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
 
-  /*Configure GPIO pin : PDM_OUT_Pin */
-  GPIO_InitStruct.Pin = PDM_OUT_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_AF_PP;
+  /*Configure GPIO pin : S0_MULTIPLEXER_Pin */
+  GPIO_InitStruct.Pin = S0_MULTIPLEXER_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-  GPIO_InitStruct.Alternate = GPIO_AF5_SPI2;
-  HAL_GPIO_Init(PDM_OUT_GPIO_Port, &GPIO_InitStruct);
-
-  /*Configure GPIO pin : BLUE_BUTTON_Pin */
-  GPIO_InitStruct.Pin = BLUE_BUTTON_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_IT_RISING;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  HAL_GPIO_Init(BLUE_BUTTON_GPIO_Port, &GPIO_InitStruct);
+  HAL_GPIO_Init(S0_MULTIPLEXER_GPIO_Port, &GPIO_InitStruct);
 
   /*Configure GPIO pins : IO_IN1_Pin IO_IN2_Pin IO_IN3_Pin */
   GPIO_InitStruct.Pin = IO_IN1_Pin|IO_IN2_Pin|IO_IN3_Pin;
@@ -837,30 +793,26 @@ static void MX_GPIO_Init(void)
 
   /*Configure GPIO pins : IO_OUT1_Pin IO_OUT2_Pin IO_OUT3_Pin IO_OUT4_Pin
                            LD4_Pin LD3_Pin LD5_Pin LD6_Pin
-                           STEER_START_Pin STEER_RUN_Pin Audio_RST_Pin STEER_ALMRST_Pin */
+                           STEER_START_Pin STEER_RUN_Pin STEER_ALMRST_Pin */
   GPIO_InitStruct.Pin = IO_OUT1_Pin|IO_OUT2_Pin|IO_OUT3_Pin|IO_OUT4_Pin
                           |LD4_Pin|LD3_Pin|LD5_Pin|LD6_Pin
-                          |STEER_START_Pin|STEER_RUN_Pin|Audio_RST_Pin|STEER_ALMRST_Pin;
+                          |STEER_START_Pin|STEER_RUN_Pin|STEER_ALMRST_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOD, &GPIO_InitStruct);
 
-  /*Configure GPIO pins : OTG_FS_OverCurrent_Pin STEER_ALM_Pin */
-  GPIO_InitStruct.Pin = OTG_FS_OverCurrent_Pin|STEER_ALM_Pin;
+  /*Configure GPIO pin : STEER_ALM_Pin */
+  GPIO_InitStruct.Pin = STEER_ALM_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
-  HAL_GPIO_Init(GPIOD, &GPIO_InitStruct);
+  HAL_GPIO_Init(STEER_ALM_GPIO_Port, &GPIO_InitStruct);
 
   /*Configure GPIO pin : MEMS_INT2_Pin */
   GPIO_InitStruct.Pin = MEMS_INT2_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_EVT_RISING;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   HAL_GPIO_Init(MEMS_INT2_GPIO_Port, &GPIO_InitStruct);
-
-  /* EXTI interrupt init*/
-  HAL_NVIC_SetPriority(EXTI0_IRQn, 0, 0);
-  HAL_NVIC_EnableIRQ(EXTI0_IRQn);
 
 /* USER CODE BEGIN MX_GPIO_Init_2 */
 /* USER CODE END MX_GPIO_Init_2 */

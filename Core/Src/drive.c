@@ -5,6 +5,19 @@
  *      Author: Orsted-793
  */
 
+/*
+ * drive.c
+ *
+ *  Created on: Nov 20, 2026
+ *      Author: Orsted-793
+ *
+ *  - dt PID dan dt pengukuran kecepatan dihitung dari waktu sebenarnya
+ *    (DWT->CYCCNT).
+ *  - Mode relay feedback untuk autotune (drive_relay_*).
+ *  - Setpoint dari serial (drive_set_tune_sp) yang mengalahkan CAN.
+ *  - serial_tuning() lama (huart2) kini opsional: define DRIVE_SERIAL_DEBUG.
+ */
+
 
 #include "drive.h"
 #include "main.h"
@@ -28,15 +41,40 @@ extern UART_HandleTypeDef huart2;
 #define DRIVE_STOP_CONFIRM_COUNT 5
 #define DRIVE_DIR_SETTLE_MS 150
 
+volatile float drive_kp  = DRIVE_PID_KP;
+volatile float drive_ki  = DRIVE_PID_KI;
+volatile float drive_kd  = DRIVE_PID_KD;
+
+volatile float drive_sp  = 0.0f;
+volatile float drive_pv  = 0.0f;
+volatile float drive_out = 0.0f;
+
+volatile uint8_t drive_relay_mode = 0;
+volatile float   drive_relay_bias = 0.0f;
+volatile float   drive_relay_d    = 0.0f;
+volatile float   drive_relay_hyst = 0.0f;
+static uint8_t   relay_prev = 0;
+static uint8_t   relay_high = 1;
+static float     relay_bias_eff = 0.0f;
+
+
+#ifndef DRIVE_D_FILTER_TAU_S
+#define DRIVE_D_FILTER_TAU_S 0.05f
+#endif
+
+static uint8_t drive_tune_active = 0;
+static float   drive_tune_sp = 0.0f;
+
 static int32_t enc_count = 0;
 static uint16_t last_raw = 0;
 static int32_t last_count = 0;
 
-static uint32_t last_time = 0;
+static uint32_t last_time_cyc = 0;
 static uint32_t ramp_time = 0;
 static uint32_t state_time = 0;
 
 static float speed_rpm = 0.0f;
+static float speed_deriv = 0.0f;
 static float target_rpm = 0.0f;
 
 static float Input = 0.0f;
@@ -47,10 +85,9 @@ static uint8_t current_forward = 1;
 static uint8_t stop_counter = 0;
 
 static struct {
-    float kp, ki, kd;
     float i_term;
-    float last_input;
-    uint32_t last_ms;
+    float d_filt;
+    uint32_t last_cyc;
 } pid;
 
 typedef enum {
@@ -61,6 +98,23 @@ typedef enum {
 } drive_state_t;
 
 static drive_state_t drive_state = DRIVE_RUN;
+
+static void dwt_enable(void){
+    CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+    DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+}
+
+static inline uint32_t cycles_now(void){
+    return DWT->CYCCNT;
+}
+
+static inline float cycles_to_seconds(uint32_t cycles){
+    return (float)cycles / (float)SystemCoreClock;
+}
+
+static inline uint32_t ms_to_cycles(uint32_t ms){
+    return ms * (SystemCoreClock / 1000U);
+}
 
 static float clampf(float v, float lo, float hi){
     if (v < lo) return lo;
@@ -91,45 +145,90 @@ static void drive_set_direction(uint8_t forward){
 }
 
 static void pid_init(void){
-    float dt = DRIVE_PID_SAMPLE_MS / 1000.0f;
-
-    pid.kp = DRIVE_PID_KP;
-    pid.ki = DRIVE_PID_KI * dt;
-    pid.kd = DRIVE_PID_KD / dt;
-
     pid.i_term = 0.0f;
-    pid.last_input = 0.0f;
-    pid.last_ms = HAL_GetTick();
+    pid.d_filt = 0.0f;
+    pid.last_cyc = cycles_now();
 }
 
 static void pid_reset(void){
     pid.i_term = 0.0f;
-    pid.last_input = Input;
+    pid.d_filt = 0.0f;
+    pid.last_cyc = cycles_now();
     Output = 0.0f;
 }
 
+void drive_pid_reset_integrator(void){
+    if (drive_relay_mode) return;
+    pid.i_term = clampf(Output - drive_kp * (Input - speed_rpm), 0.0f, DRIVE_MAX_PWM);
+}
+
+void drive_set_tune_sp(float rpm){
+    drive_tune_sp = clampf(rpm, -DRIVE_MAX_RPM, DRIVE_MAX_RPM);
+    drive_tune_active = 1;
+}
+
+void drive_release_tune_sp(void){
+    drive_tune_active = 0;
+}
+
 static void pid_compute(void){
-    uint32_t now = HAL_GetTick();
 
-    if (now - pid.last_ms < DRIVE_PID_SAMPLE_MS)
+    /* ---------- Mode relay (autotune) ---------- */
+
+    if (drive_relay_mode){
+        if (!relay_prev){
+            relay_prev = 1;
+
+            relay_bias_eff = (drive_relay_bias > 0.0f) ? drive_relay_bias : Output;
+            const float lo = DRIVE_MIN_PWM + drive_relay_d;
+            const float hi = DRIVE_MAX_PWM - drive_relay_d;
+            if (lo <= hi) relay_bias_eff = clampf(relay_bias_eff, lo, hi);
+
+            relay_high = (speed_rpm < Input) ? 1 : 0;
+        }
+
+        if (relay_high){
+            if (speed_rpm > Input + drive_relay_hyst) relay_high = 0;
+        } else{
+            if (speed_rpm < Input - drive_relay_hyst) relay_high = 1;
+        }
+
+        Output = clampf(relay_bias_eff + (relay_high ? drive_relay_d : -drive_relay_d), DRIVE_MIN_PWM, DRIVE_MAX_PWM);
+        drive_out = Output;
         return;
+    }
 
-    pid.last_ms = now;
+    if (relay_prev){
+        relay_prev = 0;
+        pid.i_term = clampf(Output - drive_kp * (Input - speed_rpm), 0.0f, DRIVE_MAX_PWM);
+        pid.d_filt = 0.0f;
+        pid.last_cyc = cycles_now();
+        return;
+    }
 
-    float error = Input - speed_rpm;
+    const uint32_t now_cyc = cycles_now();
+    const uint32_t elapsed = now_cyc - pid.last_cyc;
 
-    float dIn = Input - pid.last_input;
+    if (elapsed < ms_to_cycles(DRIVE_PID_SAMPLE_MS)) return;
 
-    pid.i_term = clampf(pid.i_term + pid.ki * error, 0.0f, DRIVE_MAX_PWM);
+    const float dt = cycles_to_seconds(elapsed);
 
-    Output = clampf(pid.kp * error + pid.i_term - pid.kd * dIn, DRIVE_MIN_PWM, DRIVE_MAX_PWM);
-    pid.last_input = Input;
+    pid.last_cyc = now_cyc;
+
+    const float error = Input - speed_rpm;
+
+    pid.i_term = clampf(pid.i_term + drive_ki * error * dt, 0.0f, DRIVE_MAX_PWM);
+
+    pid.d_filt += (speed_deriv - pid.d_filt) * (dt / (DRIVE_D_FILTER_TAU_S + dt));
+
+    Output = clampf(drive_kp * error + pid.i_term - drive_kd * pid.d_filt, DRIVE_MIN_PWM, DRIVE_MAX_PWM);
+
+    drive_out = Output;
 }
 
 
 static void sync_count(void){
-    uint16_t raw =
-        (uint16_t)__HAL_TIM_GET_COUNTER(&DRIVE_ENC_HTIM);
+    uint16_t raw = (uint16_t)__HAL_TIM_GET_COUNTER(&DRIVE_ENC_HTIM);
 
     int16_t d = (int16_t)(raw - last_raw);
 
@@ -147,6 +246,8 @@ int32_t drive_get_count(void){
 }
 
 void drive_init(void){
+    dwt_enable();
+
     HAL_GPIO_WritePin(
         DRIVE_START_GPIO_Port,
         DRIVE_START_Pin,
@@ -176,7 +277,7 @@ void drive_init(void){
     speed_rpm = 0.0f;
     target_rpm = 0.0f;
 
-    last_time = HAL_GetTick();
+    last_time_cyc = cycles_now();
     ramp_time = HAL_GetTick();
     state_time = HAL_GetTick();
 
@@ -186,30 +287,45 @@ void drive_init(void){
 }
 
 
+float ema_filter(float input, float alpha){
+    static float output = 0.0f;
+    static uint8_t initialized = 0;
 
-void drive_measure_speed(void){
-    uint32_t now = HAL_GetTick();
-
-    if (now - last_time >= SPEED_INTERVAL_MS)
-    {
-        int32_t current = drive_get_count();
-
-        int32_t delta = current - last_count;
-
-        float dt = (now - last_time) / 1000.0f;
-
-        float counts_per_wheel_rev =
-            (float)PPR *
-            ENCODER_MULTIPLIER *
-            GEAR_RATIO;
-
-        speed_rpm =
-            ((float)delta * 60.0f) /
-            (counts_per_wheel_rev * dt);
-
-        last_count = current;
-        last_time = now;
+    if (!initialized){
+        output = input;
+        initialized = 1;
     }
+    else{
+        output = (alpha * input) + ((1.0f - alpha) * output);
+    }
+
+    return output;
+}
+void drive_measure_speed(void)
+{
+    if ((cycles_now() - last_time_cyc) < ms_to_cycles(SPEED_INTERVAL_MS))return;
+
+    int32_t current = drive_get_count();
+
+    const uint32_t now_cyc = cycles_now();
+    const float dt = cycles_to_seconds(now_cyc - last_time_cyc);
+
+    int32_t delta = current - last_count;
+
+    float counts_per_wheel_rev = (float)PPR * ENCODER_MULTIPLIER * GEAR_RATIO;
+
+    const float new_speed = ((float)delta * 60.0f) / (counts_per_wheel_rev * dt);
+
+    // EMA Filter
+    const float filtered_speed = ema_filter(new_speed, 0.1f);
+
+    // Speed derivative
+    speed_deriv = (absf(filtered_speed) - absf(speed_rpm)) / dt;
+
+    speed_rpm = filtered_speed;
+
+    last_count = current;
+    last_time_cyc = now_cyc;
 }
 
 float drive_get_speed_rpm(void){
@@ -217,6 +333,9 @@ float drive_get_speed_rpm(void){
 }
 
 void drive_set_target_rpm(float rpm){
+    if (drive_tune_active)
+        return;
+
     target_rpm = clampf(
         rpm,
         -DRIVE_MAX_RPM,
@@ -224,7 +343,7 @@ void drive_set_target_rpm(float rpm){
     );
 }
 
-void serial_tuning(void){
+void drive_serial_debug(void){
 	char tx_buffer[128];
 	int len = snprintf(tx_buffer, sizeof(tx_buffer), "%.2f,%.2f\n", Input, speed_rpm);
 	HAL_UART_Transmit(&huart2, (uint8_t*)tx_buffer, len, 100);
@@ -233,6 +352,9 @@ void serial_tuning(void){
 void drive_update(void){
     uint32_t now = HAL_GetTick();
 
+    if (drive_tune_active)
+        target_rpm = drive_tune_sp;
+
     drive_measure_speed();
 
     uint8_t requested_forward = (target_rpm >= 0.0f) ? 1 : 0;
@@ -240,7 +362,9 @@ void drive_update(void){
     Input = absf(target_rpm);
     speed_rpm = absf(speed_rpm);
 
-    serial_tuning();
+    drive_sp = Input;
+    drive_pv = speed_rpm;
+
     switch (drive_state){
         /* ---------- NORMAL RUN ---------- */
 
@@ -257,7 +381,7 @@ void drive_update(void){
             }
 
             pid_compute();
-
+            pwm_command = (int)Output;
             pwm_write(&DRIVE_PWM_HTIM, DRIVE_PWM_CHANNEL, (int)Output);
 
             break;
@@ -269,12 +393,11 @@ void drive_update(void){
             if (now - ramp_time >= DRIVE_RAMP_INTERVAL_MS){
                 ramp_time = now;
 
-                int next_pwm =
-                    pwm_command - DRIVE_RAMP_DOWN_STEP;
+                int next_pwm = pwm_command - DRIVE_RAMP_DOWN_STEP;
 
                 if (next_pwm < 0)
                     next_pwm = 0;
-
+                pwm_command = next_pwm;
                 pwm_write(&DRIVE_PWM_HTIM, DRIVE_PWM_CHANNEL, next_pwm);
             }
 

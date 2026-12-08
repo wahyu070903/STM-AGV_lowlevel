@@ -32,6 +32,7 @@ extern uint32_t can_tx_errors;
 bool can_start(void);   /* filter + HAL_CAN_Start (init periferal sudah oleh CubeMX) */
 void can_send(uint32_t, uint8_t, const uint8_t*);
 bool can_receive(CanRcv_t *result);
+void can_check_and_recover(void);
 
 
 #endif /* INC_CANBUS_H_ */
