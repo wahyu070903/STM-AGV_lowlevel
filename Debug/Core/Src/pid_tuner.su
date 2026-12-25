@@ -6,9 +6,9 @@
 ../Core/Src/pid_tuner.c:109:13:print_entry	56	static
 ../Core/Src/pid_tuner.c:129:13:print_help	8	static
 ../Core/Src/pid_tuner.c:146:13:handle_line	128	static
-../Core/Src/pid_tuner.c:315:6:pid_tuner_init	16	static
-../Core/Src/pid_tuner.c:327:6:pid_tuner_register	24	static
-../Core/Src/pid_tuner.c:340:6:pid_tuner_rx_callback	24	static
-../Core/Src/pid_tuner.c:354:6:pid_tuner_error_callback	16	static
-../Core/Src/pid_tuner.c:362:6:pid_tuner_process	16	static
-../Core/Src/pid_tuner.c:394:6:pid_tuner_telemetry	88	static
+../Core/Src/pid_tuner.c:328:6:pid_tuner_init	16	static
+../Core/Src/pid_tuner.c:340:6:pid_tuner_register	24	static
+../Core/Src/pid_tuner.c:353:6:pid_tuner_rx_callback	24	static
+../Core/Src/pid_tuner.c:367:6:pid_tuner_error_callback	16	static
+../Core/Src/pid_tuner.c:375:6:pid_tuner_process	16	static
+../Core/Src/pid_tuner.c:413:6:pid_tuner_telemetry	88	static

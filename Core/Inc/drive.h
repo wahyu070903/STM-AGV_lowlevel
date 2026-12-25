@@ -29,7 +29,9 @@
 #define DRIVE_PID_SAMPLE_MS 40U
 #define DRIVE_MAX_PWM 255
 #define DRIVE_MIN_PWM 75
-#define DRIVE_MAX_RPM 300.0f
+#define DRIVE_MAX_RPM 3000.0f
+
+#define DRIVE_TUNE_TIMEOUT_MS 120000U
 
 extern volatile float drive_kp, drive_ki, drive_kd;
 extern volatile float drive_sp, drive_pv, drive_out;
@@ -38,6 +40,7 @@ extern volatile float drive_relay_bias, drive_relay_d, drive_relay_hyst;
 void drive_pid_reset_integrator(void);
 void drive_set_tune_sp(float rpm);
 void drive_release_tune_sp(void);
+void drive_emergency_stop(void);
 
 void drive_init(void);
 void drive_set_speed(int speed);

@@ -56,6 +56,11 @@ volatile float   drive_relay_hyst = 0.0f;
 static uint8_t   relay_prev = 0;
 static uint8_t   relay_high = 1;
 static float     relay_bias_eff = 0.0f;
+static uint32_t  relay_edge_ms = 0;   /* waktu pergantian relay terakhir */
+static uint32_t  relay_high_ms = 0;   /* lama fase tinggi terakhir */
+static uint32_t  tune_start_ms = 0;
+static uint32_t  relay_nudge_ms = 0;
+#define DRIVE_RELAY_STUCK_MS 2000U
 
 
 #ifndef DRIVE_D_FILTER_TAU_S
@@ -165,10 +170,35 @@ void drive_pid_reset_integrator(void){
 void drive_set_tune_sp(float rpm){
     drive_tune_sp = clampf(rpm, -DRIVE_MAX_RPM, DRIVE_MAX_RPM);
     drive_tune_active = 1;
+    tune_start_ms = HAL_GetTick();
 }
 
 void drive_release_tune_sp(void){
     drive_tune_active = 0;
+}
+
+void drive_emergency_stop(void){
+    drive_relay_mode = 0;
+    drive_tune_active = 0;
+    pwm_command = 0;
+    pwm_write(&DRIVE_PWM_HTIM, DRIVE_PWM_CHANNEL, 0);
+}
+
+/* Batalkan relay tanpa bumpless transfer (motor keluar dari DRIVE_RUN). */
+static void relay_abort(void){
+    drive_relay_mode = 0;
+    relay_prev = 0;
+}
+
+/* Bias otomatis: geser bias sampai fase tinggi dan rendah sama panjang. */
+static void relay_adapt_bias(uint32_t high_ms, uint32_t low_ms){
+    if (high_ms == 0U && low_ms == 0U) return;
+
+    const float asym = ((float)high_ms - (float)low_ms) / (float)(high_ms + low_ms);
+    const float lo = DRIVE_MIN_PWM + drive_relay_d;
+    const float hi = DRIVE_MAX_PWM - drive_relay_d;
+
+    relay_bias_eff = clampf(relay_bias_eff + 0.5f * drive_relay_d * asym, lo, hi);
 }
 
 static void pid_compute(void){
@@ -185,12 +215,39 @@ static void pid_compute(void){
             if (lo <= hi) relay_bias_eff = clampf(relay_bias_eff, lo, hi);
 
             relay_high = (speed_rpm < Input) ? 1 : 0;
+            relay_edge_ms = HAL_GetTick();
+            relay_high_ms = 0;
+            relay_nudge_ms = relay_edge_ms;
+            tune_start_ms = relay_edge_ms;
         }
+
+        const uint8_t was_high = relay_high;
 
         if (relay_high){
             if (speed_rpm > Input + drive_relay_hyst) relay_high = 0;
         } else{
             if (speed_rpm < Input - drive_relay_hyst) relay_high = 1;
+        }
+
+        if (relay_high != was_high){
+            const uint32_t t = HAL_GetTick();
+            const uint32_t phase_ms = t - relay_edge_ms;
+            relay_edge_ms = t;
+            relay_nudge_ms = t;
+
+            if (was_high){
+                relay_high_ms = phase_ms;
+            } else if (drive_relay_bias <= 0.0f && relay_high_ms > 0U){
+                relay_adapt_bias(relay_high_ms, phase_ms);
+            }
+        }
+
+        /* bias otomatis meleset jauh: relay tidak pernah berganti, geser bias */
+        if (drive_relay_bias <= 0.0f &&
+            (HAL_GetTick() - relay_nudge_ms) >= DRIVE_RELAY_STUCK_MS){
+            relay_nudge_ms = HAL_GetTick();
+            const uint32_t all_high = relay_high ? 1U : 0U;
+            relay_adapt_bias(all_high ? 1U : 0U, all_high ? 0U : 1U);
         }
 
         Output = clampf(relay_bias_eff + (relay_high ? drive_relay_d : -drive_relay_d), DRIVE_MIN_PWM, DRIVE_MAX_PWM);
@@ -200,7 +257,8 @@ static void pid_compute(void){
 
     if (relay_prev){
         relay_prev = 0;
-        pid.i_term = clampf(Output - drive_kp * (Input - speed_rpm), 0.0f, DRIVE_MAX_PWM);
+        /* bias relay = perkiraan PWM steady-state, jadi nilai awal integral */
+        pid.i_term = clampf(relay_bias_eff, 0.0f, DRIVE_MAX_PWM);
         pid.d_filt = 0.0f;
         pid.last_cyc = cycles_now();
         return;
@@ -352,6 +410,12 @@ void drive_serial_debug(void){
 void drive_update(void){
     uint32_t now = HAL_GetTick();
 
+    if ((drive_tune_active || drive_relay_mode) &&
+        (now - tune_start_ms) >= DRIVE_TUNE_TIMEOUT_MS){
+        drive_relay_mode = 0;
+        drive_tune_active = 0;
+    }
+
     if (drive_tune_active)
         target_rpm = drive_tune_sp;
 
@@ -374,6 +438,8 @@ void drive_update(void){
                 drive_state = DRIVE_RAMP_DOWN;
 
                 ramp_time = now;
+
+                relay_abort();
 
                 pid_reset();
 
@@ -459,4 +525,8 @@ void drive_update(void){
 
             break;
     }
+
+    /* telemetri: PWM yang benar-benar dikirim juga di luar DRIVE_RUN */
+    if (drive_state != DRIVE_RUN)
+        drive_out = (drive_state == DRIVE_RAMP_DOWN) ? (float)pwm_command : 0.0f;
 }

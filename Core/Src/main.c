@@ -26,6 +26,7 @@
 #include "steering.h"
 #include "pwm.h"
 #include "canbus.h"
+#include "pid_tuner.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -98,7 +99,7 @@ static uint32_t invalid_cmd_count = 0;
 
 uint8_t can_error_number = 0;
 bool log_steering_data = false;
-bool log_drive_data = false;
+bool log_drive_data = true;   /* huart2 dipakai pid_tuner */
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -177,6 +178,7 @@ static void can_error_callback(void)
         msg = "Unknown Error";
     }
 
+    drive_emergency_stop();
     clearLCD();
     setCursor(0,0);
     writeLCD("CAN ERROR");
@@ -189,6 +191,7 @@ static void can_error_callback(void)
 }
 
 static void steer_error_callback(void){
+	drive_emergency_stop();
 	clearLCD();
 	setCursor(0,0);
 	writeLCD("STEER ERROR");
@@ -196,6 +199,29 @@ static void steer_error_callback(void){
 	while(true){
 		// Halt till reset
 	}
+}
+static void pid_tuner_setup(void){
+    static const PidTuneEntry_t drive_entry = {
+        .name             = "drive",
+        .kp               = &drive_kp,
+        .ki               = &drive_ki,
+        .kd               = &drive_kd,
+        .setpoint         = &drive_sp,
+        .measured         = &drive_pv,
+        .output           = &drive_out,
+        .on_change        = drive_pid_reset_integrator,
+        .relay_mode       = &drive_relay_mode,
+        .relay_bias       = &drive_relay_bias,
+        .relay_d          = &drive_relay_d,
+        .relay_hyst       = &drive_relay_hyst,
+        .relay_d_max      = (DRIVE_MAX_PWM - DRIVE_MIN_PWM) / 2.0f,
+        .set_setpoint     = drive_set_tune_sp,
+        .release_setpoint = drive_release_tune_sp,
+    };
+
+    if (!pid_tuner_init(&huart2) || !pid_tuner_register(&drive_entry)) {
+        Error_Handler();
+    }
 }
 /* USER CODE END 0 */
 
@@ -238,6 +264,7 @@ int main(void)
   initLCD();
   drive_init();
   steering_init();
+  pid_tuner_setup();
   bool can_status = can_start();
   if(!can_status){
 	  can_error_callback();
@@ -263,12 +290,14 @@ int main(void)
 	  const uint32_t now = HAL_GetTick();
 	  can_error_callback();
 	  can_check_and_recover();
-	  if(!watch_steer_status()){
+	  if(watch_steer_status() == 0){
 		  steer_error_callback();
 	  }
 
+	  pid_tuner_process();
 	  steering_update();
 	  drive_update();
+	  pid_tuner_telemetry(HAL_GetTick());
 
 	  const float current_steer_rad = steering_read_angle();
 	  const float current_wheel_rpm = drive_get_speed_rpm();
@@ -314,9 +343,10 @@ int main(void)
 
 	  // Control update
 	  if ((now - last_control_time) >= CONTROL_INTERVAL_MS) {
-		  last_control_time = now;
-		  drive_set_target_rpm(cmd_linear);
-		  steering_set_degree(cmd_angular);
+//		  last_control_time = now;
+//		  drive_set_target_rpm(cmd_linear);
+//		  steering_set_degree(cmd_angular);
+		  pwm_write(&DRIVE_PWM_HTIM, TIM_CHANNEL_2, 50);
 	  }
 
 	  // CAN Bus Transmit
@@ -819,6 +849,13 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
+void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart){
+    pid_tuner_rx_callback(huart);
+}
+
+void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart){
+    pid_tuner_error_callback(huart);
+}
 
 /* USER CODE END 4 */
 

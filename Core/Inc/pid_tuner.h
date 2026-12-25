@@ -32,6 +32,7 @@ typedef struct
     volatile float   *relay_bias;
     volatile float   *relay_d;
     volatile float   *relay_hyst;
+    float             relay_d_max;   /* batas d yang diterima, 0 = tanpa batas */
 
     /* Opsional: setpoint lewat serial yang mengalahkan sumber lain (mis. CAN).
        Jika set_setpoint NULL, perintah sp menulis langsung ke *setpoint. */

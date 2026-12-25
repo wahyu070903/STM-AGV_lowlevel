@@ -264,6 +264,14 @@ static void handle_line(char *line)
             return;
         }
 
+        if (e->relay_d_max > 0.0f && d > e->relay_d_max)
+        {
+            /* d=0 supaya "relay on" berikutnya tidak memakai d lama */
+            *e->relay_d = 0.0f;
+            reply("ERR d maksimal %.1f\r\n", (double)e->relay_d_max);
+            return;
+        }
+
         *e->relay_bias = bias;
         *e->relay_d    = d;
         *e->relay_hyst = hyst;
@@ -282,7 +290,12 @@ static void handle_line(char *line)
         char *arg = strtok_r(NULL, " \t", &save);
         if (arg == NULL) { reply("ERR format: relay <nama> on|off\r\n"); return; }
 
-        if      (strcasecmp(arg, "on")  == 0) *e->relay_mode = 1;
+        if (strcasecmp(arg, "on") == 0)
+        {
+            if (*e->relay_d <= 0.0f) { reply("ERR jalankan rset dulu\r\n"); return; }
+            if (e->setpoint && *e->setpoint <= 0.0f) { reply("ERR setpoint masih 0\r\n"); return; }
+            *e->relay_mode = 1;
+        }
         else if (strcasecmp(arg, "off") == 0) *e->relay_mode = 0;
         else { reply("ERR format: relay <nama> on|off\r\n"); return; }
 
@@ -361,6 +374,12 @@ void pid_tuner_error_callback(UART_HandleTypeDef *huart)
 
 void pid_tuner_process(void)
 {
+    /* pasang ulang RX kalau re-arm di ISR gagal (mis. UART terkunci saat TX) */
+    if (s_huart != NULL && s_huart->RxState == HAL_UART_STATE_READY)
+    {
+        HAL_UART_Receive_IT(s_huart, &s_rx_byte, 1);
+    }
+
     while (s_tail != s_head)
     {
         uint8_t c = s_ring[s_tail];

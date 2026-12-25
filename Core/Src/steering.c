@@ -176,15 +176,37 @@ void steering_update(void){
     pwm_write(&STEER_PWM_HTIM, STEER_VRM_CH, pwm);
 }
 
-uint8_t watch_steer_status(){
-	GPIO_PinState status = HAL_GPIO_ReadPin(STEER_ALM_GPIO_Port, STEER_ALM_Pin);
-	if(status == GPIO_PIN_RESET){
-		// No error occur
-		return 1;
-	}else{
-		// Error Appear
-		return 0;
-	}
+
+uint8_t watch_steer_status(void)
+{
+    static uint32_t high_start_time = 0;
+    static uint8_t high_detected = 0;
+
+    GPIO_PinState status = HAL_GPIO_ReadPin(
+        STEER_ALM_GPIO_Port,
+        STEER_ALM_Pin
+    );
+
+    if (status == GPIO_PIN_SET){
+        if (high_detected == 0){
+            high_start_time = HAL_GetTick();
+            high_detected = 1;
+        }
+
+        if ((HAL_GetTick() - high_start_time) >= 500){
+            // Error detected
+            return 0;
+        }
+    }
+    else
+    {
+        high_detected = 0;
+        high_start_time = 0;
+        return 1;
+    }
+
+    return 1;
 }
+
 
 
